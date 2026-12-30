@@ -8,7 +8,7 @@ import torch.nn.functional as F
 class FPN(nn.Module):
     r"""Feature Pyramid Network.
 
-    Simplified and adapted for 3D input features. Only functions as a neck 
+    Simplified and adapted for 3D input features. Only functions as a neck
     between the backbone and the head.
 
     This is an implementation of paper `Feature Pyramid Networks for Object
@@ -43,17 +43,17 @@ class FPN(nn.Module):
     Example:
         >>> import torch
         >>> in_channels = [2, 3, 5, 7]
-        >>> scales = [340, 170, 84, 43]
-        >>> inputs = [torch.rand(1, c, s, s)
+        >>> scales = [40, 20, 10, 5]
+        >>> inputs = [torch.rand(1, c, s, s, s)
         ...           for c, s in zip(in_channels, scales)]
         >>> self = FPN(in_channels, 11, len(in_channels)).eval()
         >>> outputs = self.forward(inputs)
         >>> for i in range(len(outputs)):
         ...     print(f'outputs[{i}].shape = {outputs[i].shape}')
-        outputs[0].shape = torch.Size([1, 11, 340, 340])
-        outputs[1].shape = torch.Size([1, 11, 170, 170])
-        outputs[2].shape = torch.Size([1, 11, 84, 84])
-        outputs[3].shape = torch.Size([1, 11, 43, 43])
+        outputs[0].shape = torch.Size([1, 11, 40, 40, 40])
+        outputs[1].shape = torch.Size([1, 11, 20, 20, 20])
+        outputs[2].shape = torch.Size([1, 11, 10, 10, 10])
+        outputs[3].shape = torch.Size([1, 11, 5, 5, 5])
     """
 
     def __init__(self,

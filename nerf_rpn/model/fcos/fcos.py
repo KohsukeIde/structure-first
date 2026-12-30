@@ -11,7 +11,6 @@ import numpy as np
 
 from .inference import FCOSPostProcessor
 from .loss import FCOSLossComputation
-from .utils import print_shape
 
 
 class Scale(nn.Module):
@@ -122,7 +121,6 @@ class FCOSHead(torch.nn.Module):
 
             bbox_pred = self.scales[l](self.bbox_pred(box_tower))
             if self.norm_reg_targets:
-                # (N, 6/8, W, L, H)
                 bbox_pred[:, :6, ...] = F.relu(
                     bbox_pred[:, :6, ...]
                 )  # midpoint offsets for OBB shouldn't go through relu
@@ -174,8 +172,6 @@ class FCOSModule(torch.nn.Module):
             args.norm_reg_targets,
             world_size=world_size,
             use_obb=args.rotated_bbox,
-            use_additional_l1_loss=args.use_additional_l1_loss,
-            proj2d_loss_weight=args.proj2d_loss_weight,
         )
 
         self.resolution = resolution
@@ -185,7 +181,7 @@ class FCOSModule(torch.nn.Module):
         self.fpn_strides = fpn_strides
         self.world_size = world_size
 
-    def forward(self, grid_sizes, features, targets=None, objectness_output_paths=None):
+    def forward(self, grid_sizes, features, targets=None):
         """
         Arguments:
             grid_sizes (list[tuple[int, int, int]]): grid sizes for each scene
@@ -211,11 +207,6 @@ class FCOSModule(torch.nn.Module):
                 self.compute_padding_masks(locations, grid_sizes)
                 if features[0].shape[0] > 1
                 else None
-            )
-
-        if objectness_output_paths is not None:
-            self.output_objectness(
-                box_cls, centerness, grid_sizes, objectness_output_paths
             )
 
         if self.training:
@@ -319,22 +310,6 @@ class FCOSModule(torch.nn.Module):
 
         return torch.stack(masks_per_level, dim=0)
 
-    def output_objectness(self, box_cls, centerness, ori_sizes, output_paths):
-        for i in range(len(ori_sizes)):
-            all_levels = {}
-            for level in range(len(box_cls)):
-                score = box_cls[level][i].sigmoid() * centerness[level][i].sigmoid()
-                w, l, h = np.ceil(
-                    np.array(ori_sizes[i]) / self.fpn_strides[level]
-                ).astype(int)
-                score = score[0, :w, :l, :h]
-                score = torch.sqrt(score)
-                score = score.cpu().numpy()
-                all_levels[str(level)] = score
-
-            output_path = output_paths[i]
-            np.savez_compressed(output_path, **all_levels)
-
 
 class FCOSOverNeRF(torch.nn.Module):
     """
@@ -362,7 +337,7 @@ class FCOSOverNeRF(torch.nn.Module):
             resolution=resolution,
             world_size=world_size,
         )
-        self.resoluton = resolution
+        self.resolution = resolution
 
     def transform(self, meshes, target_shape=None):
         """
@@ -377,7 +352,6 @@ class FCOSOverNeRF(torch.nn.Module):
             target_shape = np.max(shapes, axis=0)
         else:
             target_shape = np.array(target_shape)
-        # print(f'Padding to {target_shape}')
         for i, mesh in enumerate(meshes):
             meshes[i] = F.pad(
                 mesh,
@@ -395,20 +369,7 @@ class FCOSOverNeRF(torch.nn.Module):
 
         return meshes
 
-    def check_bbox_degeneration(self, targets):
-        for target_idx, boxes in enumerate(targets):
-            degenerate_boxes = boxes[:, 3:] <= boxes[:, :3]
-            if degenerate_boxes.any():
-                # print the first degenerate box
-                bb_idx = torch.where(degenerate_boxes.any(dim=1))[0][0]
-                degen_bb = boxes[bb_idx].tolist()
-                torch._assert(
-                    False,
-                    "All bounding boxes should have positive width, length and height."
-                    f" Found invalid box {degen_bb} for target at index {target_idx}.",
-                )
-
-    def forward(self, meshes, targets=None, objectness_output_paths=None):
+    def forward(self, meshes, targets=None):
         """
         Args:
             meshes (list[Tensor]): meshes to be processed
@@ -453,318 +414,16 @@ class FCOSOverNeRF(torch.nn.Module):
             original_mesh_sizes.append((val[0], val[1], val[2]))
 
         # Transformation (0-padding) for batch size > 1
-        if self.resoluton is not None:
-            target_shape = [self.resoluton, self.resoluton, self.resoluton]
+        if self.resolution is not None:
+            target_shape = [self.resolution, self.resolution, self.resolution]
             meshes = self.transform(meshes, target_shape)
         else:
             if len(meshes) > 1:
                 meshes = self.transform(meshes)
-        # Check for degenerate boxes (with negative side length)
-        # Do not check degenerate boxes right now due to rotation
-        # if targets is not None:
-        #     self.check_bbox_degeneration(targets)
 
         # Here we assume either the batch size is 1 or the grids of the same size
         mesh_tensors = torch.stack(meshes, dim=0)
         features = list(self.backbone(mesh_tensors))
-        boxes, scores, losses = self.fcos_module(
-            original_mesh_sizes, features, targets, objectness_output_paths
-        )
+        boxes, scores, losses = self.fcos_module(original_mesh_sizes, features, targets)
 
         return boxes, losses, scores
-    
-
-if __name__ == "__main__":
-
-    import argparse
-    def parse_args():
-        parser = argparse.ArgumentParser(
-            description="Train and eval the NeRF RPN baseline using FCOS."
-        )
-
-        parser.add_argument(
-            "--mode", default="train", choices=["train", "eval", "benchmark"]
-        )
-        parser.add_argument(
-            "--dataset",
-            "--dataset_name",
-            default="front3d",
-            choices=["hypersim", "front3d", "general", "scannet", "hm3d"],
-        )
-
-        parser.add_argument("--features_path", default="", help="The path to the features.")
-        parser.add_argument("--boxes_path", default="", help="The path to the boxes.")
-        parser.add_argument("--save_path", default="", help="The path to save the model.")
-        parser.add_argument("--dataset_split", default="", help="The dataset split to use.")
-        parser.add_argument(
-            "--checkpoint", default="", help="The path to the checkpoint to load."
-        )
-        parser.add_argument(
-            "--load_backbone_only",
-            action="store_true",
-            help="Only load the backbone weights.",
-        )
-        parser.add_argument(
-            "--preload", action="store_true", help="Preload the features and boxes."
-        )
-
-        # General dataset csv files
-        parser.add_argument("--train_csv", default="", help="The path to the train csv.")
-        parser.add_argument("--val_csv", default="", help="The path to the val csv.")
-        parser.add_argument("--test_csv", default="", help="The path to the test csv.")
-
-        parser.add_argument(
-            "--backbone_type",
-            type=str,
-            default="swin_s",
-            choices=["resnet", "vgg_AF", "vgg_EF", "swin_t", "swin_s", "swin_b", "swin_l"],
-        )
-        parser.add_argument(
-            "--input_dim", type=int, default=4, help="Input dimension for backbone."
-        )
-
-        parser.add_argument(
-            "--rotated_bbox",
-            action="store_true",
-            help="If true, bbox: (N, 7), [x, y, z, w, h, d, theta] \
-                                If false, bbox: (N, 6), [xmin, ymin, zmin, xmax, ymax, zmax]",
-        )
-        parser.add_argument(
-            "--resolution",
-            type=int,
-            default=160,
-            help="The max resolution of the input features.",
-        )
-        parser.add_argument(
-            "--normalize_density",
-            action="store_true",
-            help="Whether to normalize the density.",
-        )
-        parser.add_argument(
-            "--output_proposals",
-            action="store_true",
-            help="Whether to output proposals during evaluation.",
-        )
-        parser.add_argument(
-            "--save_level_index", action="store_true", help="Whether to save level indices"
-        )
-        parser.add_argument(
-            "--filter",
-            choices=["none", "tp", "fp"],
-            default="none",
-            help="Filter the proposal output for visualization and debugging.",
-        )
-        parser.add_argument(
-            "--filter_threshold",
-            type=float,
-            default=0.7,
-            help="The IoU threshold for the proposal filter, only used if --output_proposals is True "
-            'and --filter is not "none".',
-        )
-        parser.add_argument(
-            "--output_voxel_scores",
-            action="store_true",
-            help="Whether to output per-voxel objectness scores during evaluation, by default output "
-            "to save_path/voxel_scores dir.",
-        )
-        parser.add_argument(
-            "--percent_train", type=float, default=1.0, help="Input dimension for backbone."
-        )
-        # Training parameters
-        parser.add_argument("--batch_size", default=1, type=int, help="The batch size.")
-        parser.add_argument(
-            "--num_epochs", default=100, type=int, help="The number of epochs to train."
-        )
-        parser.add_argument("--lr", default=1e-4, type=float, help="The learning rate.")
-        parser.add_argument(
-            "--reg_loss_weight",
-            default=1.0,
-            type=float,
-            help="The weight for balancing the regression loss.",
-        )
-        parser.add_argument(
-            "--weight_decay",
-            default=0.01,
-            type=float,
-            help="The weight decay coefficient of AdamW.",
-        )
-        parser.add_argument(
-            "--clip_grad_norm", default=0.1, type=float, help="The gradient clipping norm."
-        )
-
-        parser.add_argument(
-            "--log_interval",
-            default=20,
-            type=int,
-            help="The number of iterations to print the loss.",
-        )
-        parser.add_argument(
-            "--log_to_file", action="store_true", help="Whether to log to a file."
-        )
-        parser.add_argument(
-            "--eval_interval", default=1, type=int, help="The number of epochs to evaluate."
-        )
-        parser.add_argument(
-            "--keep_checkpoints",
-            default=1,
-            type=int,
-            help="The number of latest checkpoints to keep.",
-        )
-        parser.add_argument(
-            "--wandb", action="store_true", help="Whether to use wandb for logging."
-        )
-
-        parser.add_argument(
-            "--rotate_prob",
-            default=0.5,
-            type=float,
-            help="The probability of rotating the scene by 90 degrees.",
-        )
-        parser.add_argument(
-            "--flip_prob",
-            default=0.5,
-            type=float,
-            help="The probability of flipping the scene.",
-        )
-        parser.add_argument(
-            "--rot_scale_prob",
-            default=0.5,
-            type=float,
-            help="The probability of extra scaling and rotation.",
-        )
-
-        # Distributed training parameters
-        parser.add_argument(
-            "--gpus",
-            default="",
-            help="The gpus to use for distributed training. If empty, "
-            "uses the first available gpu. DDP is only enabled if this is greater than one.",
-        )
-
-        # RPN head and loss parameters
-        parser.add_argument(
-            "--num_convs",
-            default=4,
-            type=int,
-            help="The number of common convolutional layers in the RPN head.",
-        )
-
-        parser.add_argument(
-            "--tags",
-            default="",
-            help="wandb tags "
-            "uses the first available gpu. DDP is only enabled if this is greater than one.",
-        )
-
-        parser.add_argument(
-            "--norm_reg_targets",
-            action="store_true",
-            help="Whether to normalize the regression targets for each feature map level.",
-        )
-        parser.add_argument(
-            "--centerness_on_reg",
-            action="store_true",
-            help="Whether to append the centerness layer to the regression tower.",
-        )
-        parser.add_argument(
-            "--center_sampling_radius",
-            default=1.5,
-            type=float,
-            help="The radius for center sampling of the bounding box.",
-        )
-        parser.add_argument(
-            "--iou_loss_type",
-            choices=["iou", "linear_iou", "giou", "diou", "smooth_l1"],
-            default="iou",
-            help="The type of IOU loss to use for the RPN.",
-        )
-        parser.add_argument(
-            "--use_additional_l1_loss",
-            action="store_true",
-            help="Whether to use additional smooth L1 loss for the OBB midpoint offsets.",
-        )
-        parser.add_argument(
-            "--conv_at_start",
-            action="store_true",
-            help="Whether to add convolutional layers at the start of the backbone.",
-        )
-        parser.add_argument(
-            "--proj2d_loss_weight",
-            default=0.0,
-            type=float,
-            help="The weight for balancing the 2D projection loss.",
-        )
-
-        # RPN testing parameters (FCOSPostProcessor)
-        parser.add_argument(
-            "--pre_nms_top_n",
-            default=2500,
-            type=int,
-            help="The number of top proposals to keep before applying NMS.",
-        )
-        parser.add_argument(
-            "--fpn_post_nms_top_n",
-            default=2500,
-            type=int,
-            help="The number of top proposals to keep after applying NMS.",
-        )
-        parser.add_argument(
-            "--nms_thresh", default=0.3, type=float, help="The NMS threshold."
-        )
-        parser.add_argument(
-            "--pre_nms_thresh", default=0.0, type=float, help="The score threshold."
-        )
-        parser.add_argument(
-            "--min_size", default=0.0, type=float, help="The minimum size of a proposal."
-        )
-        parser.add_argument(
-            "--ap_top_n",
-            default=None,
-            type=int,
-            help="The number of top proposals to use for AP evaluation.",
-        )
-
-        parser.add_argument(
-            "--output_all",
-            action="store_true",
-            help="Output proposals of all sets in evaluation.",
-        )
-
-        args = parser.parse_args()
-        return args
-
-    from model.mae.swin_mae3d import SwinTransformer_MAE3D_New
-    backbone_type = "swin_s"
-    swin = {
-        "swin_t": {
-            "embed_dim": 96,
-            "depths": [2, 2, 6, 2],
-            "num_heads": [3, 6, 12, 24],
-        },
-        "swin_s": {
-            "embed_dim": 96,
-            "depths": [2, 2, 18, 2],
-            "num_heads": [3, 6, 12, 24],
-        },
-        "swin_b": {
-            "embed_dim": 128,
-            "depths": [2, 2, 18, 2],
-            "num_heads": [3, 6, 12, 24],
-        },
-        "swin_l": {
-            "embed_dim": 192,
-            "depths": [2, 2, 18, 2],
-            "num_heads": [6, 12, 24, 48],
-        },
-    }
-    model = SwinTransformer_MAE3D_New(
-        patch_size=[4, 4, 4],
-        embed_dim=swin[backbone_type]["embed_dim"],
-        depths=swin[backbone_type]["depths"],
-        num_heads=swin[backbone_type]["num_heads"],
-        window_size=[4, 4, 4],
-        stochastic_depth_prob=0.1,
-        expand_dim=True,
-        resolution=160,
-        masking_prob=0.75,
-    )

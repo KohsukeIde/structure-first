@@ -1,13 +1,14 @@
+"""Positional embedding and padding.
+
+The embedding is a 3D version of https://github.com/facebookresearch/mae/blob/main/util/pos_embed.py
+"""
+
 import torch
 import numpy as np
 
 
-def get_3d_sincos_pos_embed(embed_dim, grid_size, cls_token=False):
-    """
-    grid_size: int of the grid height and width
-    return:
-    pos_embed: [grid_size*grid_size, embed_dim] or [1+grid_size*grid_size, embed_dim] (w/ or w/o cls_token)
-    """
+def get_3d_sincos_pos_embed(embed_dim, grid_size):
+    """Positional embedding (1, n, n, n, embed_dim) of a grid with n = `grid_size` tokens along each axis."""
     grid_h = np.arange(grid_size, dtype=np.float32)
     grid_w = np.arange(grid_size, dtype=np.float32)
     grid_l = np.arange(grid_size, dtype=np.float32)
@@ -16,8 +17,6 @@ def get_3d_sincos_pos_embed(embed_dim, grid_size, cls_token=False):
     grid = grid.reshape([3, 1, grid_size, grid_size, grid_size])
     pos_embed = get_3d_sincos_pos_embed_from_grid(embed_dim, grid)
     pos_embed = pos_embed.reshape(1, grid_size, grid_size, grid_size, embed_dim)
-    if cls_token:
-        pos_embed = np.concatenate([np.zeros([1, embed_dim]), pos_embed], axis=0)
     return pos_embed
 
 
@@ -54,11 +53,8 @@ def get_1d_sincos_pos_embed_from_grid(embed_dim, pos):
 
 
 def pad_tensor(tensor, target_shape, pad_value):
-    """
-    Pad pytorch tensor of shpae 1, H,W,L, 3 pad it to a size of 1, target_shape[0],target_shape[1],target_shape[2],3 with zeros in pytorch and give me the resulting mask of non-padded values
-    """
+    """Pad a grid (C, W, L, H) at the end of each axis. Returns it with a batch dimension, and a mask of its voxels."""
     mask = torch.ones(tensor.shape)
-    # tensor = tensor.permute(3, 0, 1, 2)
     tensor = torch.nn.functional.pad(
         tensor,
         (
@@ -86,5 +82,4 @@ def pad_tensor(tensor, target_shape, pad_value):
         mode="constant",
         value=0,
     )
-    # mask = mask == 1
     return tensor.unsqueeze(0), mask.unsqueeze(0)

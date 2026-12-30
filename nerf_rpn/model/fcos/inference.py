@@ -5,7 +5,7 @@
 
 
 import torch
-from .utils import clip_boxes_to_mesh, remove_small_boxes, nms, decode_fcos_obb, print_shape
+from .utils import clip_boxes_to_mesh, remove_small_boxes, nms, decode_fcos_obb
 
 
 class FCOSPostProcessor(torch.nn.Module):
@@ -137,7 +137,7 @@ class FCOSPostProcessor(torch.nn.Module):
             grid_sizes: list[(w, h, d)]
             padding_masks: list[tensor]
         Returns:
-            (boxes, scores) (tuple[list[tensor], list[tensor]]): the post-processed anchors, 
+            (boxes, scores) (tuple[list[tensor], list[tensor]]): the post-processed anchors,
                 after applying box decoding and NMS
         """
         boxes_all = []
@@ -146,7 +146,7 @@ class FCOSPostProcessor(torch.nn.Module):
 
             masks_per_level = padding_masks[level] if padding_masks is not None else None
             boxes, scores = self.forward_for_single_feature_map(l, o, b, c, grid_sizes, masks_per_level)
-            
+
             level_indinces = [torch.zeros(item.shape[:-1]).cuda() + level for item in boxes]
 
             boxes = [torch.cat([level_indinces[ind][..., None], boxes[ind]], dim = -1) for ind in range(len(boxes))]
@@ -191,5 +191,5 @@ class FCOSPostProcessor(torch.nn.Module):
             boxes_results.append(torch.cat([box_indices_keep[..., None], boxes_keep], dim = -1))
             scores_results.append(scores_keep)
             indices_results.append(box_indices_keep)
-        
+
         return boxes_results, scores_results

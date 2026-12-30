@@ -8,70 +8,16 @@ Note that the original FCOS implementation have its y axis pointing downwards.
 We keep using the original FCOS implementation for NeRF RPN.
 Therefore, in this file, 'left', 'top', and 'front' always refer to distance from
 the center location of the object to the SMALLER boundary of the bounding box.
-
-file
 """
 
 import torch
 from torch import nn
-from torch.functional import F
 from torchvision.ops import sigmoid_focal_loss
-from .utils import decode_fcos_obb, encode_fcos_obb, get_w2cs, obb2points_3d, project
+from .utils import decode_fcos_obb, encode_fcos_obb
 from ..rotated_iou.oriented_iou_loss import cal_iou_3d, cal_giou_3d, cal_diou_3d, box2corners_th
 
 
 INF = 100000000
-
-
-def cat(tensors, dim=0):
-    """
-    Efficient version of torch.cat that avoids a copy if there is only a single element in a list
-    """
-    assert isinstance(tensors, (list, tuple))
-    if len(tensors) == 1:
-        return tensors[0]
-    return torch.cat(tensors, dim)
-
-
-def permute_and_flatten(layer, N, A, C, W, H, D):
-    '''
-    Permute and flatten from (N, A*C, W, H, D) to (N, W*H*D*A, C)
-    '''
-    layer = layer.view(N, -1, C, W, H, D)
-    layer = layer.permute(0, 3, 4, 5, 1, 2)
-    layer = layer.reshape(N, -1, C)
-    return layer
-
-
-def concat_box_prediction_layers(box_cls, box_regression):
-    box_cls_flattened = []
-    box_regression_flattened = []
-    # for each feature level, permute the outputs to make them be in the
-    # same format as the labels. Note that the labels are computed for
-    # all feature levels concatenated, so we keep the same representation
-    # for the objectness and the box_regression
-    for box_cls_per_level, box_regression_per_level in zip(
-        box_cls, box_regression
-    ):
-        N, AxC, W, H, D = box_cls_per_level.shape
-        Ax6 = box_regression_per_level.shape[1]
-        A = Ax6 // 6
-        C = AxC // A
-        box_cls_per_level = permute_and_flatten(
-            box_cls_per_level, N, A, C, W, H, D
-        )
-        box_cls_flattened.append(box_cls_per_level)
-
-        box_regression_per_level = permute_and_flatten(
-            box_regression_per_level, N, A, 6, W, H, D
-        )
-        box_regression_flattened.append(box_regression_per_level)
-    # concatenate on the first dimension (representing the feature levels), to
-    # take into account the way the labels were generated (with all feature maps
-    # being concatenated as well)
-    box_cls = cat(box_cls_flattened, dim=1).reshape(-1, C)
-    box_regression = cat(box_regression_flattened, dim=1).reshape(-1, 6)
-    return box_cls, box_regression
 
 
 class IOULoss(nn.Module):
@@ -149,7 +95,7 @@ class RotatedIOULoss(nn.Module):
         if self.loss_type == 'iou' or self.loss_type == 'linear_iou':
             ious, _, _, _, unions = cal_iou_3d(pred_boxes.unsqueeze(0), target_boxes.unsqueeze(0), verbose=True)
 
-            volume_intersect = ious * unions        
+            volume_intersect = ious * unions
             ious = (volume_intersect + 1.0) / (unions + 1.0)
 
             if self.loss_type == 'iou':
@@ -177,8 +123,8 @@ class FCOSLossComputation(object):
     Adapted for 3D case.
     """
 
-    def __init__(self, fpn_strides, center_sampling_radius, iou_loss_type, norm_reg_targets, 
-                 world_size, use_obb, use_additional_l1_loss, proj2d_loss_weight=0.0):
+    def __init__(self, fpn_strides, center_sampling_radius, iou_loss_type, norm_reg_targets,
+                 world_size, use_obb):
         self.cls_loss_func = sigmoid_focal_loss
         self.fpn_strides = fpn_strides
         self.center_sampling_radius = center_sampling_radius
@@ -186,18 +132,15 @@ class FCOSLossComputation(object):
         self.norm_reg_targets = norm_reg_targets
         self.world_size = world_size
         self.use_obb = use_obb
-        self.use_additional_l1_loss = use_additional_l1_loss
-        self.proj2d_loss_weight = proj2d_loss_weight
 
         # we make use of IOU Loss for bounding boxes regression,
         # but we found that L1 in log scale can yield a similar performance
-        
+
         if self.iou_loss_type != 'smooth_l1':
             self.box_reg_loss_func = IOULoss(self.iou_loss_type) if not use_obb else RotatedIOULoss(self.iou_loss_type)
         else:
             self.box_reg_loss_func = nn.SmoothL1Loss(reduction='none')
         self.centerness_loss_func = nn.BCEWithLogitsLoss(reduction="sum")
-        self.additional_l1_loss_func = nn.SmoothL1Loss(reduction="none")
 
     def reduce_sum(self, tensor):
         if self.world_size <= 1:
@@ -443,36 +386,6 @@ class FCOSLossComputation(object):
                      (top_bottom.min(dim=-1)[0] / top_bottom.max(dim=-1)[0]) * \
                      (front_back.min(dim=-1)[0] / front_back.max(dim=-1)[0])
         return torch.sqrt(centerness)
-    
-    def compute_2d_projection_loss(self, box_reg, reg_targets, weights):
-        # 2d reg loss
-        w, h, fx, fy = 640, 480, 600, 600
-        K = torch.tensor([[fx, 0, w/2], [0, fy, h/2], [0, 0, 1]], dtype=torch.float32, device=box_reg.device)
-        pose_list = get_w2cs(res=160)
-        
-        dummy_loc = torch.zeros(box_reg.shape[0], 3, device=box_reg.device)
-        pred_boxes = decode_fcos_obb(dummy_loc, box_reg)
-        target_boxes = decode_fcos_obb(dummy_loc, reg_targets)
-        
-        pred_boxes = obb2points_3d(pred_boxes).to(box_reg.device)
-        target_boxes = obb2points_3d(target_boxes).to(box_reg.device)
-
-        pred_boxes = torch.cat([pred_boxes, torch.ones(pred_boxes.shape[0], 1, device=box_reg.device)], dim=1)
-        target_boxes = torch.cat([target_boxes, torch.ones(target_boxes.shape[0], 1, device=box_reg.device)], dim=1)
-            
-        pred_boxes_2d, target_boxes_2d = [], []
-        for pose in pose_list:
-            pred_boxes_2d.append(project(K, pose, pred_boxes))
-            target_boxes_2d.append(project(K, pose, target_boxes))
-            
-        pred_boxes_2d = torch.cat(pred_boxes_2d, dim=0)
-        target_boxes_2d = torch.cat(target_boxes_2d, dim=0)
-        box_reg_loss_2d = F.smooth_l1_loss(pred_boxes_2d, target_boxes_2d, beta=1 / 9, reduction="none") / 160
-        
-        factor = box_reg_loss_2d.shape[0] // weights.shape[0]
-        weights = weights[:, None].repeat(factor, 1)
-        
-        return (box_reg_loss_2d * weights).sum() / (factor * box_reg_loss_2d.shape[1])
 
     def __call__(self, locations, box_cls, box_regression, centerness, targets, padding_masks):
         """
@@ -561,28 +474,12 @@ class FCOSLossComputation(object):
                     reg_targets_flatten,
                 ) * centerness_targets.unsqueeze(1)
                 reg_loss = reg_loss.sum() / sum_centerness_targets_avg_per_gpu
-            
+
             centerness_loss = self.centerness_loss_func(
                 centerness_flatten,
                 centerness_targets
             ) / num_pos_avg_per_gpu
 
-            if self.use_obb and self.use_additional_l1_loss and self.iou_loss_type != 'smooth_l1':
-                # additional smooth L1 loss for OBB midpoint offsets
-                additional_l1_loss = self.additional_l1_loss_func(
-                    box_regression_flatten[:, 6:],
-                    reg_targets_flatten[:, 6:],
-                ) * centerness_targets.unsqueeze(-1)
-                additional_l1_loss = additional_l1_loss.sum() / sum_centerness_targets_avg_per_gpu
-                reg_loss += additional_l1_loss
-                
-            if self.use_obb and self.proj2d_loss_weight > 0:
-                proj2d_loss = self.compute_2d_projection_loss(
-                    box_regression_flatten,
-                    reg_targets_flatten,
-                    centerness_targets
-                ) / sum_centerness_targets_avg_per_gpu
-                reg_loss += proj2d_loss * self.proj2d_loss_weight
         else:
             reg_loss = box_regression_flatten.sum()
             self.reduce_sum(centerness_flatten.new_tensor([0.0]))

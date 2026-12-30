@@ -8,6 +8,8 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+#
+# Modified by NeRF-MAE (3D convolutions, optional skip connection) and for this repository (residual blocks only).
 
 from __future__ import annotations
 
@@ -15,9 +17,6 @@ from collections.abc import Sequence
 
 import torch
 import torch.nn as nn
-import numpy as np
-
-# from monai.networks.blocks.dynunet_block import UnetBasicBlock, UnetResBlock, get_conv_layer
 
 
 class UnetResBlock(nn.Module):
@@ -129,7 +128,6 @@ class UnetrUpBlock(nn.Module):
         kernel_size: Sequence[int] | int,
         upsample_kernel_size: Sequence[int] | int,
         norm_name: str = "instancenorm",
-        res_block: bool = False,
         use_skip: bool = True,
         input_padding=0,
     ) -> None:
@@ -141,7 +139,7 @@ class UnetrUpBlock(nn.Module):
             kernel_size: convolution kernel size.
             upsample_kernel_size: convolution kernel size for transposed convolution layers.
             norm_name: feature normalization type and arguments.
-            res_block: bool argument to determine if residual block is used.
+            use_skip: whether the block gets the features of a skip connection.
 
         """
 
@@ -157,167 +155,21 @@ class UnetrUpBlock(nn.Module):
             output_padding=0,
         )
 
-        if res_block:
-            if use_skip:
-                self.conv_block = UnetResBlock(
-                    out_channels + out_channels,
-                    out_channels,
-                    kernel_size=kernel_size,
-                    stride=1,
-                    norm_name=norm_name,
-                )
-            else:
-                self.conv_block = UnetResBlock(
-                    out_channels,
-                    out_channels,
-                    kernel_size=kernel_size,
-                    stride=1,
-                    norm_name=norm_name,
-                )
-            # self.conv_block = UnetResBlock(
-            #     out_channels + out_channels,
-            #     out_channels,
-            #     kernel_size=kernel_size,
-            #     stride=1,
-            #     norm_name=norm_name,
-            # )
-        else:
-            self.conv_block = UnetBasicBlock(  # type: ignore
-                out_channels + out_channels,
-                out_channels,
-                kernel_size=kernel_size,
-                stride=1,
-                norm_name=norm_name,
-            )
+        self.conv_block = UnetResBlock(
+            out_channels + out_channels if use_skip else out_channels,
+            out_channels,
+            kernel_size=kernel_size,
+            stride=1,
+            norm_name=norm_name,
+        )
 
     def forward(self, inp, skip=None):
         # number of channels for skip should equals to out_channels
         out = self.transp_conv(inp)
         if self.use_skip:
             out = torch.cat((out, skip), dim=1)
-        # out = torch.cat((out, skip), dim=1)
         out = self.conv_block(out)
         return out
-
-
-class UnetrPrUpBlock(nn.Module):
-    """
-    A projection upsampling module that can be used for UNETR: "Hatamizadeh et al.,
-    UNETR: Transformers for 3D Medical Image Segmentation <https://arxiv.org/abs/2103.10504>"
-    """
-
-    def __init__(
-        self,
-        spatial_dims: int,
-        in_channels: int,
-        out_channels: int,
-        num_layer: int,
-        kernel_size: Sequence[int] | int,
-        stride: Sequence[int] | int,
-        upsample_kernel_size: Sequence[int] | int,
-        norm_name: tuple | str,
-        conv_block: bool = False,
-        res_block: bool = False,
-    ) -> None:
-        """
-        Args:
-            spatial_dims: number of spatial dimensions.
-            in_channels: number of input channels.
-            out_channels: number of output channels.
-            num_layer: number of upsampling blocks.
-            kernel_size: convolution kernel size.
-            stride: convolution stride.
-            upsample_kernel_size: convolution kernel size for transposed convolution layers.
-            norm_name: feature normalization type and arguments.
-            conv_block: bool argument to determine if convolutional block is used.
-            res_block: bool argument to determine if residual block is used.
-
-        """
-
-        super().__init__()
-
-        upsample_stride = upsample_kernel_size
-        self.transp_conv_init = get_conv_layer(
-            spatial_dims,
-            in_channels,
-            out_channels,
-            kernel_size=upsample_kernel_size,
-            stride=upsample_stride,
-            conv_only=True,
-            is_transposed=True,
-        )
-        if conv_block:
-            if res_block:
-                self.blocks = nn.ModuleList(
-                    [
-                        nn.Sequential(
-                            get_conv_layer(
-                                spatial_dims,
-                                out_channels,
-                                out_channels,
-                                kernel_size=upsample_kernel_size,
-                                stride=upsample_stride,
-                                conv_only=True,
-                                is_transposed=True,
-                            ),
-                            UnetResBlock(
-                                spatial_dims=spatial_dims,
-                                in_channels=out_channels,
-                                out_channels=out_channels,
-                                kernel_size=kernel_size,
-                                stride=stride,
-                                norm_name=norm_name,
-                            ),
-                        )
-                        for i in range(num_layer)
-                    ]
-                )
-            else:
-                self.blocks = nn.ModuleList(
-                    [
-                        nn.Sequential(
-                            get_conv_layer(
-                                spatial_dims,
-                                out_channels,
-                                out_channels,
-                                kernel_size=upsample_kernel_size,
-                                stride=upsample_stride,
-                                conv_only=True,
-                                is_transposed=True,
-                            ),
-                            UnetBasicBlock(
-                                spatial_dims=spatial_dims,
-                                in_channels=out_channels,
-                                out_channels=out_channels,
-                                kernel_size=kernel_size,
-                                stride=stride,
-                                norm_name=norm_name,
-                            ),
-                        )
-                        for i in range(num_layer)
-                    ]
-                )
-        else:
-            self.blocks = nn.ModuleList(
-                [
-                    get_conv_layer(
-                        spatial_dims,
-                        out_channels,
-                        out_channels,
-                        kernel_size=upsample_kernel_size,
-                        stride=upsample_stride,
-                        conv_only=True,
-                        is_transposed=True,
-                    )
-                    for i in range(num_layer)
-                ]
-            )
-
-    def forward(self, x):
-        x = self.transp_conv_init(x)
-        for blk in self.blocks:
-            x = blk(x)
-        return x
 
 
 class UnetrBasicBlock(nn.Module):
@@ -333,7 +185,6 @@ class UnetrBasicBlock(nn.Module):
         kernel_size: Sequence[int] | int,
         stride: Sequence[int] | int,
         norm_name: str = "instancenorm",
-        res_block: bool = False,
     ) -> None:
         """
         Args:
@@ -343,28 +194,18 @@ class UnetrBasicBlock(nn.Module):
             kernel_size: convolution kernel size.
             stride: convolution stride.
             norm_name: feature normalization type and arguments.
-            res_block: bool argument to determine if residual block is used.
 
         """
 
         super().__init__()
 
-        if res_block:
-            self.layer = UnetResBlock(
-                in_channels=in_channels,
-                out_channels=out_channels,
-                kernel_size=kernel_size,
-                stride=stride,
-                norm_name=norm_name,
-            )
-        else:
-            self.layer = UnetBasicBlock(  # type: ignore
-                in_channels=in_channels,
-                out_channels=out_channels,
-                kernel_size=kernel_size,
-                stride=stride,
-                norm_name=norm_name,
-            )
+        self.layer = UnetResBlock(
+            in_channels=in_channels,
+            out_channels=out_channels,
+            kernel_size=kernel_size,
+            stride=stride,
+            norm_name=norm_name,
+        )
 
     def forward(self, inp):
         return self.layer(inp)

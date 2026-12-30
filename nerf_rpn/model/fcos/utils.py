@@ -1,11 +1,11 @@
-import math
-from collections import OrderedDict
-from typing import Dict, List, Optional, Tuple
+"""Box coding, NMS and IoU for 3D boxes. The functions for axis-aligned boxes are 3D versions of
+https://github.com/pytorch/vision/blob/main/torchvision/ops/boxes.py
+"""
+
+from typing import Tuple
 
 import torch
-import numpy as np
-from torch import Tensor, nn
-from torch.nn import functional as F
+from torch import Tensor
 from ..rotated_iou.oriented_iou_loss import cal_iou_3d, box2corners_th
 
 
@@ -124,48 +124,14 @@ def nms(boxes: Tensor, scores: Tensor, iou_threshold: float) -> Tensor:
     return torch.tensor(keep, dtype=torch.long)
 
 
-def batched_nms(
-    boxes: Tensor,
-    scores: Tensor,
-    idxs: Tensor,
-    iou_threshold: float,
-) -> Tensor:
-    """
-    Performs non-maximum suppression in a batched fashion.
-
-    Each index value correspond to a category, and NMS
-    will not be applied between elements of different categories.
-
-    Args:
-        boxes (Tensor[N, 6]): boxes where NMS will be performed. They
-            are expected to be in ``(x1, y1, z1, x2, y2, z2)`` format with ``0 <= x1 < x2``,
-            ``0 <= y1 < y2`` and ``0 <= z1 < z2``.
-        scores (Tensor[N]): scores for each one of the boxes
-        idxs (Tensor[N]): indices of the categories for each one of the boxes.
-        iou_threshold (float): discards all overlapping boxes with IoU > iou_threshold
-
-    Returns:
-        Tensor: int64 tensor with the indices of the elements that have been kept by NMS, sorted
-        in decreasing order of scores
-    """
-    # Based on Detectron2 implementation, just manually call nms() on each class independently
-    keep_mask = torch.zeros_like(scores, dtype=torch.bool)
-    for class_id in torch.unique(idxs):
-        curr_indices = torch.where(idxs == class_id)[0]
-        curr_keep_indices = nms(boxes[curr_indices], scores[curr_indices], iou_threshold)
-        keep_mask[curr_indices[curr_keep_indices]] = True
-    keep_indices = torch.where(keep_mask)[0]
-    return keep_indices[scores[keep_indices].sort(descending=True)[1]]
-
-
 def remove_small_boxes(boxes: Tensor, min_size: float) -> Tensor:
     """
     Remove boxes which contains at least one side smaller than min_size.
 
     Args:
-        boxes (Tensor[N, 6] or Tensor[N, 7]): boxes in 
-            ``(x1, y1, z1, x2, y2, z2)`` format with ``0 <= x1 < x2``, 
-            ``0 <= y1 < y2`` and ``0 <= z1 < z2``, or in 
+        boxes (Tensor[N, 6] or Tensor[N, 7]): boxes in
+            ``(x1, y1, z1, x2, y2, z2)`` format with ``0 <= x1 < x2``,
+            ``0 <= y1 < y2`` and ``0 <= z1 < z2``, or in
             ``(x, y, z, w, l, h, theta)`` format.
         min_size (float): minimum size
 
@@ -209,28 +175,11 @@ def clip_boxes_to_mesh(boxes: Tensor, size: Tuple[int, int, int]) -> Tensor:
     return clipped_boxes.reshape(boxes.shape)
 
 
-@torch.no_grad()
-def batched_box_iou(boxes1: Tensor, boxes2: Tensor, batch_size=16) -> Tensor:
-    '''
-    Batchify the box_iou_3d function to avoid OOM issues.
-    '''
-    ious = []
-    num_batches = (boxes1.shape[0] + batch_size - 1) // batch_size
-    for batch_idx in range(num_batches):
-        start_idx = batch_idx * batch_size
-        end_idx = (batch_idx + 1) * batch_size
-        if end_idx > boxes1.shape[0]:
-            end_idx = boxes1.shape[0]
-        ious.append(box_iou_3d(boxes1[start_idx:end_idx], boxes2))
-
-    return torch.cat(ious, dim=0)
-
-
 def box_iou_3d(boxes1: Tensor, boxes2: Tensor) -> Tensor:
     """
     Return intersection-over-union (Jaccard index) between two sets of boxes.
 
-    Both sets of boxes are expected to be either in ``(x1, y1, z1, x2, y2, z2)`` format 
+    Both sets of boxes are expected to be either in ``(x1, y1, z1, x2, y2, z2)`` format
     with ``0 <= x1 < x2``, ``0 <= y1 < y2``, and ``0 <= z1 < z2``, or in
     ``(x, y, z, w, l, h, theta)``.
 
@@ -295,101 +244,3 @@ def _box_inter_union_3d(boxes1: Tensor, boxes2: Tensor) -> Tuple[Tensor, Tensor]
     union = volume1[:, None] + volume2 - inter
 
     return inter, union
-
-
-def look_at_rotation(camera_position, at=None, up=None, inverse=False, cv=False):
-    """
-    This function takes a vector 'camera_position' which specifies the location
-    of the camera in world coordinates and two vectors `at` and `up` which
-    indicate the position of the object and the up directions of the world
-    coordinate system respectively. The object is assumed to be centered at
-    the origin.
-    The output is a rotation matrix representing the transformation
-    from world coordinates -> view coordinates.
-    Input:
-        camera_position: 3
-        at: 1 x 3 or N x 3  (0, 0, 0) in default
-        up: 1 x 3 or N x 3  (0, 1, 0) in default
-    """
-    def normalize(x, axis=-1, order=2):
-        l2 = np.linalg.norm(x, order, axis)
-        l2 = np.expand_dims(l2, axis)
-        l2[l2 == 0] = 1
-        return x / l2,
-
-    if at is None:
-        at = np.zeros_like(camera_position)
-    else:
-        at = np.array(at)
-    if up is None:
-        up = np.zeros_like(camera_position)
-        up[2] = -1
-    else:
-        up = np.array(up)
-
-    z_axis = normalize(camera_position - at)[0]
-    x_axis = normalize(np.cross(up, z_axis))[0]
-    y_axis = normalize(np.cross(z_axis, x_axis))[0]
-
-    R = np.concatenate([x_axis[:, None], y_axis[:, None], z_axis[:, None]], axis=1)
-    return R
-
-
-def c2w_from_loc_and_at(cam_pos, at, up=(0, 0, 1)):
-    """ Convert camera location and direction to camera2world matrix. """
-    c2w = np.eye(4)
-    cam_rot = look_at_rotation(cam_pos, at=at, up=up, inverse=False, cv=True)
-    c2w[:3, 3], c2w[:3, :3] = cam_pos, cam_rot
-    return c2w
-
-
-def get_w2cs(res : int = 160):
-    """ Get world2camera matrices. """
-    centroid = np.array([res/2]*3)
-    positions = np.array([[res, res, res], [res, -res, res], [-res, res, res], [-res, -res, res]]) + centroid
-    w2cs = [torch.Tensor(np.linalg.inv(c2w_from_loc_and_at(position, centroid))) for position in positions]
-    if torch.cuda.is_available():
-        w2cs = [w2c.cuda() for w2c in w2cs]
-    return w2cs
-
-
-def project(intrinsic_mat,  # [3x3]
-            pose_mat,  # [4x4], world coord -> camera coord
-            box_coords  # [Nx4] (x,y,z,1)
-            ):
-    """ Project 3D homogeneous coords to 2D coords.  """
-    #-- From world space to camera space.  
-    box_coords_cam = torch.matmul(pose_mat, torch.transpose(box_coords, 0, 1).float())  # [4x8]
-    # box_coords_cam[:3, :] = box_coords_cam[:3, :] / box_coords_cam[3, :]
-    
-    #-- From camera space to picture space. 
-    box_coords_pic = torch.matmul(intrinsic_mat, box_coords_cam[:3, :])  # [3x8]
-    final_coords_raw = box_coords_pic[:2, :] / box_coords_pic[2, :]
-    final_coords = torch.transpose(final_coords_raw, 0, 1)
-
-    return final_coords
-
-
-def obb2points_3d(obboxes):
-    """ preprocessing for 2d loss """
-    # [x, y, z, w, l, h, theta]
-    center, w, l, h, theta = torch.split(obboxes, [3, 1, 1, 1, 1], dim=-1)
-    Cos, Sin = torch.cos(theta), torch.sin(theta)
-    vector = torch.cat([w/2 * Cos -l/2 * Sin, w/2 * Sin + l/2 * Cos, h/2], dim=-1)
-    return torch.cat([center-vector, center+vector], dim=0)
-
-
-def pt(obj):    
-    if type(obj) is list or type(obj) is tuple:
-        shape_list = []
-        for i in obj:
-            shape_list.append(pt(i))
-        return shape_list
-    else:
-        return obj.shape
-        
-        
-def print_shape(obj):
-    shape = pt(obj)
-    print(shape)
-    

@@ -56,8 +56,8 @@ def gather_lines_points(corners:torch.Tensor):
 
     Args:
         corners (torch.Tensor): (..., 8, 2)
-    
-    Return: 
+
+    Return:
         lines (torch.Tensor): (..., 24, 2, 2)
         points (torch.Tensor): (..., 24, 6, 2)
         idx_lines (torch.Tensor): Long (..., 24, 2, 2)
@@ -87,7 +87,7 @@ def point_line_distance_range(lines:torch.Tensor, points:torch.Tensor):
     Args:
         lines (torch.Tensor): (..., 24, 2, 2)
         points (torch.Tensor): (..., 24, 6, 2)
-    
+
     Return:
         torch.Tensor: (..., 24)
     """
@@ -115,7 +115,7 @@ def point_line_projection_range(lines:torch.Tensor, points:torch.Tensor):
     Args:
         lines (torch.Tensor): (..., 24, 2, 2)
         points (torch.Tensor): (..., 24, 6, 2)
-    
+
     Return:
         torch.Tensor: (..., 24)
     """
@@ -127,7 +127,7 @@ def point_line_projection_range(lines:torch.Tensor, points:torch.Tensor):
     vec = torch.cat([torch.ones_like(k, dtype=k.dtype, device=k.device), k], dim=-1)  # (..., 24, 2)
     vec = vec.unsqueeze(-2)             # (..., 24, 1, 2)
     points_ext = torch.cat([lines, points], dim=-2)         # (..., 24, 8), consider all 8 points
-    den = torch.sum(points_ext * vec, dim=-1)               # (..., 24, 8) 
+    den = torch.sum(points_ext * vec, dim=-1)               # (..., 24, 8)
     proj = den / torch.norm(vec, dim=-1, keepdim=False)     # (..., 24, 8)
     proj_max = proj.max(dim=-1)[0]       # (..., 24)
     proj_min = proj.min(dim=-1)[0]       # (..., 24)
@@ -164,31 +164,3 @@ def smallest_bounding_box(corners:torch.Tensor, verbose=False):
         return w, h, area_min, idx.squeeze(-1)
     else:
         return w, h
-
-if __name__ == "__main__":
-    """
-    print(LINES.shape)
-    print(POINTS.shape)
-    print(LINES)
-    print(POINTS)
-    """
-    from utiles import box2corners
-    import matplotlib.pyplot as plt
-    box1 = [0, 0, 2, 3, np.pi/6]
-    box2 = [1, 5, 4, 4, -np.pi/4]
-    corners1 = box2corners(*box1) # 4, 2
-    corners2 = box2corners(*box2) # 4, 2
-    tensor1 = torch.FloatTensor(np.concatenate([corners1, corners2], axis=0))
-    w, h, a, i = smallest_bounding_box(tensor1, True)
-    print("width:", w.item(), ". length:", h.item())
-    print("area: ", a.item())
-    print("index in 26 candidates: ", i.item())
-    print("colliniear with points: ", LINES[i.item()])
-    plt.scatter(corners1[:, 0], corners1[:, 1])
-    plt.scatter(corners2[:, 0], corners2[:, 1])
-    for i in range(corners1.shape[0]):
-        plt.text(corners1[i, 0], corners1[i, 1], str(i))
-    for i in range(corners2.shape[0]):
-        plt.text(corners2[i, 0], corners2[i, 1], str(i+4))
-    plt.axis("equal")
-    plt.show()

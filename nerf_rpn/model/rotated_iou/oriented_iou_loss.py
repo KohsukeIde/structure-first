@@ -40,7 +40,7 @@ def cal_iou(box1:torch.Tensor, box2:torch.Tensor):
     Args:
         box1 (torch.Tensor): (B, N, 5)
         box2 (torch.Tensor): (B, N, 5)
-    
+
     Returns:
         iou (torch.Tensor): (B, N)
         corners1 (torch.Tensor): (B, N, 4, 2)
@@ -163,7 +163,7 @@ def enclosing_box_aligned(corners1:torch.Tensor, corners2:torch.Tensor):
     Args:
         corners1 (torch.Tensor): (B, N, 4, 2)
         corners2 (torch.Tensor): (B, N, 4, 2)
-    
+
     Returns:
         w (torch.Tensor): (B, N)
         h (torch.Tensor): (B, N)
@@ -172,7 +172,7 @@ def enclosing_box_aligned(corners1:torch.Tensor, corners2:torch.Tensor):
     x1_min = torch.min(corners1[..., 0], dim=2)[0]     # (B, N)
     y1_max = torch.max(corners1[..., 1], dim=2)[0]
     y1_min = torch.min(corners1[..., 1], dim=2)[0]
-    
+
     x2_max = torch.max(corners2[..., 0], dim=2)[0]     # (B, N)
     x2_min = torch.min(corners2[..., 0], dim=2)[0]    # (B, N)
     y2_max = torch.max(corners2[..., 1], dim=2)[0]
@@ -193,7 +193,7 @@ def enclosing_box_pca(corners1:torch.Tensor, corners2:torch.Tensor):
     Args:
         corners1 (torch.Tensor): (B, N, 4, 2)
         corners2 (torch.Tensor): (B, N, 4, 2)
-    
+
     Returns:
         w (torch.Tensor): (B, N)
         h (torch.Tensor): (B, N)
@@ -205,9 +205,6 @@ def enclosing_box_pca(corners1:torch.Tensor, corners2:torch.Tensor):
     ct = c.transpose(1, 2)                          # (B*N, 2, 8)
     ctc = torch.bmm(ct, c)                          # (B*N, 2, 2)
     # NOTE: the build in symeig is slow!
-    # _, v = ctc.symeig(eigenvectors=True)
-    # v1 = v[:, 0, :].unsqueeze(1)                   
-    # v2 = v[:, 1, :].unsqueeze(1)
     v1, v2 = eigenvector_22(ctc)
     v1 = v1.unsqueeze(1)                            # (B*N, 1, 2), eigen value
     v2 = v2.unsqueeze(1)
@@ -219,14 +216,14 @@ def enclosing_box_pca(corners1:torch.Tensor, corners2:torch.Tensor):
 
 def eigenvector_22(x:torch.Tensor):
     """return eigenvector of 2x2 symmetric matrix using closed form
-    
+
     https://math.stackexchange.com/questions/8672/eigenvalues-and-eigenvectors-of-2-times-2-matrix
-    
+
     The calculation is done by using double precision
 
     Args:
         x (torch.Tensor): (..., 2, 2), symmetric, semi-definite
-    
+
     Return:
         v1 (torch.Tensor): (..., 2)
         v2 (torch.Tensor): (..., 2)
@@ -245,12 +242,3 @@ def eigenvector_22(x:torch.Tensor):
     v1 = v1 / n1
     v2 = v2 / n2
     return v1.float(), v2.float()
-
-if __name__ == "__main__":
-    box3d1 = np.array([0,0,0,3,3,3,0])
-    box3d2 = np.array([1,1,1,2,2,2,np.pi/3])
-    tensor1 = torch.FloatTensor(box3d1).unsqueeze(0).unsqueeze(0).cuda()
-    tensor2 = torch.FloatTensor(box3d2).unsqueeze(0).unsqueeze(0).cuda()
-    giou_loss, iou = cal_giou_3d(tensor1, tensor1)
-    print(giou_loss)
-    print(iou)
